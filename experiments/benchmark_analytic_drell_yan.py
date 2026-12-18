@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Fresh CNF and MadNIS benchmark on the analytic neutral-current Born density."""
+import argparse
+import json
+import math
+from time import perf_counter
+
+import torch
+
+from drell_yan_analytic_density import NeutralCurrent
+from gg5_fresh_model import SharedSpline
+
+
+class BornTarget:
+    """Uniform average in s on the chosen window, integrated over cos(theta)."""
+
+    def __init__(self):
+        self.lo, self.hi = 80.**2, 100.**2
+        model = NeutralCurrent()
+        self.pole = model.z_mass**2
+        self.width = model.z_mass * model.z_width
+        self.photon, couplings = model._coefficients("u")
+        self.z = torch.tensor(couplings, dtype=torch.float64)
+        self.prefactor = 2 / (384 * math.pi)
+        # On z in [-1,1], a positive sum of the two angular squares
+        # attains its maximum at an endpoint.
+        self.photon_integral = (8 / 3) * 4 * self.photon**2 * math.log(
+            self.hi / self.lo) / (384 * math.pi * (self.hi - self.lo))
+        z_pair_l1 = self.z.abs().reshape(2, 2).sum(dim=1).max().item()
+        # max |d|/(d^2 + width^2) = 1/(2*width).
+        self.residual_bound = 4 * self.prefactor * abs(self.photon) * z_pair_l1 / self.width
+        offsets = [s - self.pole for s in (self.lo, self.hi)]
+        a, b = offsets
+        log_ratio = math.log((b*b + self.width**2) / (a*a + self.width**2))
+        z_primitive_difference = .5 * log_ratio + self.pole / self.width * (
+            math.atan(b / self.width) - math.atan(a / self.width))
+        average_factor = (8 / 3) / (384 * math.pi * (self.hi - self.lo))
+        self.smooth_integral = self.photon_integral + average_factor * (
+            self.z.square().sum().item() * z_primitive_difference)
+        absolute_log_ratio = sum(math.log1p((d / self.width)**2) for d in offsets)
+        self.residual_l1_bound = average_factor * abs(self.photon) * (
+            self.z.abs().sum().item() * absolute_log_ratio)
+        self.exact_integral = self.smooth_integral + average_factor * (
+            self.photon * self.z.sum().item() * log_ratio)
+
+    def terms(self, x):
+        s = self.lo + (self.hi - self.lo) * x[:, 0]
+        c = 2 * x[:, 1] - 1
+        angular = torch.stack(((1+c)**2, (1-c)**2), dim=1).repeat_interleave(2, dim=1)
+        d = s - self.pole
+        denominator = d.square() + self.width**2
+        pure = self.photon**2 / s[:, None] + s[:, None] * self.z.square() / denominator[:, None]
+        # Compute interference separately to avoid cancellation in f - g.
+        interference = 2 * self.photon * self.z * (d / denominator)[:, None]
+        return tuple(self.prefactor * (angular * term).sum(dim=1)
+                     for term in (pure, interference))
+
+    def smooth(self, x):
+        return self.terms(x)[0]
+
+
+def train_cnf(target, steps, batch):
+    model = SharedSpline(dim=2, channels=1, bins=16, hidden=64).double()
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+    for _ in range(steps):
+        x = torch.rand(batch, 2, dtype=torch.float64)
+        weights = target.smooth(x)
+        weights = weights / weights.mean()
+        optimizer.zero_grad()
+        loss = -(weights * model.log_prob(x, 0)).mean()
+        loss.backward()
+        optimizer.step()
+    return model.eval()
+
+
+@torch.no_grad()
+def audit(target, sample, log_prob, args):
+    epsilon = args.epsilon
+    weights = []
+    full_weights = []
+    for _ in range(args.replicas):
+        x = sample(args.points)
+        uniform = torch.rand(args.points, dtype=x.dtype) < epsilon
+        x[uniform] = torch.rand(int(uniform.sum()), 2, dtype=x.dtype)
+        log_q = torch.logaddexp(log_prob(x) + math.log1p(-epsilon),
+                                torch.full_like(x[:, 0], math.log(epsilon)))
+        smooth, residual = target.terms(x)
+        if not torch.isfinite(log_q).all() or not ((x >= 0) & (x < 1)).all():
+            raise RuntimeError("Invalid point or proposal density")
+        weights.append(residual * torch.exp(-log_q))
+        full_weights.append((smooth + residual) * torch.exp(-log_q))
+    w = torch.cat(weights)
+    f = torch.cat(full_weights)
+    # For two proposals, assign alpha/2 to each two-sided Hoeffding interval.
+    radius = target.residual_bound / epsilon * math.sqrt(2 * math.log(4 / args.alpha) / len(w))
+    estimate = target.smooth_integral + w.mean().item()
+    return dict(estimate=estimate, absolute_error=abs(estimate - target.exact_integral),
+                standard_error=w.std().item() / math.sqrt(len(w)),
+                direct_standard_error=f.std().item() / math.sqrt(len(f)),
+                certified_half_width=radius, interval=[estimate - radius, estimate + radius])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for key, default in (("steps", 100), ("batch", 512), ("replicas", 10),
+                         ("points", 4096), ("seed", 9073)):
+        p.add_argument("--" + key, default=default, type=int)
+    p.add_argument("--epsilon", default=.35, type=float)
+    p.add_argument("--alpha", default=.05, type=float)
+    p.add_argument("--cnf-only", action="store_true")
+    args = p.parse_args()
+    if min(args.steps, args.batch, args.replicas, args.points) < 2:
+        p.error("each budget must be at least 2")
+    if not 0 < args.epsilon < 1 or not 0 < args.alpha < 1:
+        p.error("epsilon and alpha must lie in (0, 1)")
+
+    torch.set_num_threads(2)
+    target = BornTarget()
+    results = dict(settings=vars(args), exact_integral=target.exact_integral,
+                   smooth_integral=target.smooth_integral, residual_supremum=target.residual_bound,
+                   residual_l1_bound=target.residual_l1_bound, units="GeV^-2")
+    torch.manual_seed(args.seed)
+    start = perf_counter()
+    cnf = train_cnf(target, args.steps, args.batch)
+    cnf_time = perf_counter() - start
+    torch.manual_seed(args.seed + 1)
+    start = perf_counter()
+    results["cnf"] = audit(target, lambda n: cnf.sample(n, 0), lambda x: cnf.log_prob(x, 0), args)
+    results["cnf"].update(training_seconds=cnf_time, audit_seconds=perf_counter()-start)
+    if not args.cnf_only:
+        from madnis.integrator import Integrator
+        from madnis.integrator.losses import variance
+
+        calls = 0
+
+        def integrand(x):
+            nonlocal calls
+            calls += len(x)
+            return target.smooth(x)
+
+        torch.manual_seed(args.seed)
+        start = perf_counter()
+        integrator = Integrator(integrand, dims=2, loss=variance, batch_size=args.batch,
+                                batch_size_threshold=-1, drop_zero_integrands=False,
+                                dtype=torch.float64)
+        integrator.train(args.steps)
+        if calls != args.steps * args.batch:
+            raise RuntimeError(f"MadNIS used {calls} training evaluations")
+        madnis_time = perf_counter() - start
+        flow = integrator.flow.eval()
+        torch.manual_seed(args.seed + 2)
+        start = perf_counter()
+        results["madnis"] = audit(target, lambda n: flow.sample(
+            n, device=torch.device("cpu"), dtype=torch.float64), flow.log_prob, args)
+        results["madnis"].update(training_seconds=madnis_time, audit_seconds=perf_counter()-start)
+    print(json.dumps(results, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

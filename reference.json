@@ -1,0 +1,30 @@
+{
+  "settings": {
+    "steps": 100,
+    "batch": 512,
+    "replicas": 10,
+    "points": 4096,
+    "seed": 9073,
+    "epsilon": 0.35,
+    "alpha": 0.05,
+    "cnf_only": true
+  },
+  "exact_integral": 3.606423692846117e-07,
+  "smooth_integral": 3.6068268278175647e-07,
+  "residual_supremum": 1.3548481289408656e-07,
+  "residual_l1_bound": 4.6038595075285347e-08,
+  "units": "GeV^-2",
+  "cnf": {
+    "estimate": 3.604196745874323e-07,
+    "absolute_error": 2.226946971793886e-10,
+    "standard_error": 2.1382879317621066e-10,
+    "direct_standard_error": 7.785049870494123e-10,
+    "certified_half_width": 5.662329028297498e-09,
+    "interval": [
+      3.547573455591348e-07,
+      3.660820036157298e-07
+    ],
+    "training_seconds": 2.6887504590000004,
+    "audit_seconds": 0.486304375
+  }
+}
