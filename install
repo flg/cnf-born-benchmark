@@ -1,5 +1,15 @@
+# CUDA variant
 virtualenv venvcuda
 source venvcuda/bin/activate
+pip install --upgrade pip wheel
 pip install torch
+pip install numpy
+export PYTHONPATH="$PYTHONPATH:$PWD"
+
+# ROCm variant (AlmaLinux 9, system ROCm 6.2.4 in /opt/rocm, AMD Radeon Pro W7800)
+virtualenv venvrocm
+source venvrocm/bin/activate
+pip install --upgrade pip wheel
+pip install torch --index-url https://download.pytorch.org/whl/rocm6.2
 pip install numpy
 export PYTHONPATH="$PYTHONPATH:$PWD"

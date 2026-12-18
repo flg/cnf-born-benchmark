@@ -125,7 +125,16 @@ def main():
     torch.set_num_threads(2)
     target = BornTarget(device)
     device = target.device
-    results = dict(settings=vars(args), device=str(device),
+    if device.type == "cuda":
+        device_name = torch.cuda.get_device_name(device)
+    else:
+        try:
+            with open("/proc/cpuinfo") as info:
+                device_name = next(line.split(":", 1)[1].strip() for line
+                                   in info if line.startswith("model name"))
+        except (OSError, StopIteration):
+            device_name = "cpu"
+    results = dict(settings=vars(args), device=str(device), device_name=device_name,
                    exact_integral=target.exact_integral,
                    smooth_integral=target.smooth_integral, residual_supremum=target.residual_bound,
                    residual_l1_bound=target.residual_l1_bound, units="GeV^-2")
