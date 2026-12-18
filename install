@@ -1,0 +1,5 @@
+virtualenv venvcuda
+source venvcuda/bin/activate
+pip install torch
+pip install numpy
+export PYTHONPATH="$PYTHONPATH:$PWD"
