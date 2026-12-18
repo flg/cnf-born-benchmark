@@ -161,7 +161,7 @@ def main():
         start = perf_counter()
         integrator = Integrator(integrand, dims=2, loss=variance, batch_size=args.batch,
                                 batch_size_threshold=-1, drop_zero_integrands=False,
-                                dtype=torch.float64)
+                                device=device, dtype=torch.float64)
         integrator.train(args.steps)
         if calls != args.steps * args.batch:
             raise RuntimeError(f"MadNIS used {calls} training evaluations")
@@ -170,7 +170,7 @@ def main():
         torch.manual_seed(args.seed + 2)
         start = perf_counter()
         results["madnis"] = audit(target, lambda n: flow.sample(
-            n, device=torch.device("cpu"), dtype=torch.float64), flow.log_prob, args)
+            n, device=device, dtype=torch.float64), flow.log_prob, args)
         results["madnis"].update(training_seconds=madnis_time, audit_seconds=perf_counter()-start)
     print(json.dumps(results, indent=2, allow_nan=False))
 
