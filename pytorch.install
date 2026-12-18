@@ -1,15 +1,22 @@
-# CUDA variant
-virtualenv venvcuda
-source venvcuda/bin/activate
-pip install --upgrade pip wheel
-pip install torch
-pip install numpy
-export PYTHONPATH="$PYTHONPATH:$PWD"
+# Prerequisites: uv (https://docs.astral.sh/uv/), e.g.
+#   curl -LsSf https://astral.sh/uv/install.sh | sh
+# MadNIS requires Python >= 3.11, so both environments use CPython 3.12
+# (installed on demand by `uv python install 3.12`).
+# Note: uv's cache must live on /scratch, the AFS home quota is too small:
+export UV_CACHE_DIR=/scratch/large/flegoff/.uvcache
 
-# ROCm variant (AlmaLinux 9, system ROCm 6.2.4 in /opt/rocm, AMD Radeon Pro W7800)
-virtualenv venvrocm
-source venvrocm/bin/activate
-pip install --upgrade pip wheel
-pip install torch --index-url https://download.pytorch.org/whl/rocm6.2
-pip install numpy
+# CUDA variant (NVIDIA RTX 5000 Ada)
+uv venv venvcuda --python 3.12
+uv pip install --python venvcuda/bin/python torch numpy
+uv pip install --python venvcuda/bin/python "madnis @ git+https://github.com/MadGraphTeam/madnis"
+
+# ROCm variant (AlmaLinux 9, system ROCm 6.2.4 in /opt/rocm, AMD Radeon Pro W7800).
+# torch 2.9.1+rocm6.4 bundles its own HIP 6.4 userspace and is verified to work
+# against the installed 6.2.4 kernel driver.
+uv venv venvrocm --python 3.12
+uv pip install --python venvrocm/bin/python torch --index-url https://download.pytorch.org/whl/rocm6.4
+uv pip install --python venvrocm/bin/python numpy
+uv pip install --python venvrocm/bin/python "madnis @ git+https://github.com/MadGraphTeam/madnis"
+
+# Common
 export PYTHONPATH="$PYTHONPATH:$PWD"
