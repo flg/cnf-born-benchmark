@@ -14,13 +14,16 @@ from gg5_fresh_model import SharedSpline
 class BornTarget:
     """Uniform average in s on the chosen window, integrated over cos(theta)."""
 
-    def __init__(self):
+    def __init__(self, device=None):
+        if device is None:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = torch.device(device)
         self.lo, self.hi = 80.**2, 100.**2
         model = NeutralCurrent()
         self.pole = model.z_mass**2
         self.width = model.z_mass * model.z_width
         self.photon, couplings = model._coefficients("u")
-        self.z = torch.tensor(couplings, dtype=torch.float64)
+        self.z = torch.tensor(couplings, dtype=torch.float64, device=self.device)
         self.prefactor = 2 / (384 * math.pi)
         # On z in [-1,1], a positive sum of the two angular squares
         # attains its maximum at an endpoint.
@@ -59,11 +62,11 @@ class BornTarget:
         return self.terms(x)[0]
 
 
-def train_cnf(target, steps, batch):
-    model = SharedSpline(dim=2, channels=1, bins=16, hidden=64).double()
+def train_cnf(target, steps, batch, device):
+    model = SharedSpline(dim=2, channels=1, bins=16, hidden=64).double().to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     for _ in range(steps):
-        x = torch.rand(batch, 2, dtype=torch.float64)
+        x = torch.rand(batch, 2, dtype=torch.float64, device=device)
         weights = target.smooth(x)
         weights = weights / weights.mean()
         optimizer.zero_grad()
@@ -80,8 +83,8 @@ def audit(target, sample, log_prob, args):
     full_weights = []
     for _ in range(args.replicas):
         x = sample(args.points)
-        uniform = torch.rand(args.points, dtype=x.dtype) < epsilon
-        x[uniform] = torch.rand(int(uniform.sum()), 2, dtype=x.dtype)
+        uniform = torch.rand(args.points, dtype=x.dtype, device=x.device) < epsilon
+        x[uniform] = torch.rand(int(uniform.sum()), 2, dtype=x.dtype, device=x.device)
         log_q = torch.logaddexp(log_prob(x) + math.log1p(-epsilon),
                                 torch.full_like(x[:, 0], math.log(epsilon)))
         smooth, residual = target.terms(x)
@@ -108,20 +111,27 @@ def main():
     p.add_argument("--epsilon", default=.35, type=float)
     p.add_argument("--alpha", default=.05, type=float)
     p.add_argument("--cnf-only", action="store_true")
+    p.add_argument("--device", default=None,
+                   help="torch device (default: cuda if available, else cpu)")
     args = p.parse_args()
     if min(args.steps, args.batch, args.replicas, args.points) < 2:
         p.error("each budget must be at least 2")
     if not 0 < args.epsilon < 1 or not 0 < args.alpha < 1:
         p.error("epsilon and alpha must lie in (0, 1)")
+    device = torch.device(args.device) if args.device is not None else None
+    if device is not None and device.type == "cuda" and not torch.cuda.is_available():
+        p.error("cuda requested but torch.cuda.is_available() is False")
 
     torch.set_num_threads(2)
-    target = BornTarget()
-    results = dict(settings=vars(args), exact_integral=target.exact_integral,
+    target = BornTarget(device)
+    device = target.device
+    results = dict(settings=vars(args), device=str(device),
+                   exact_integral=target.exact_integral,
                    smooth_integral=target.smooth_integral, residual_supremum=target.residual_bound,
                    residual_l1_bound=target.residual_l1_bound, units="GeV^-2")
     torch.manual_seed(args.seed)
     start = perf_counter()
-    cnf = train_cnf(target, args.steps, args.batch)
+    cnf = train_cnf(target, args.steps, args.batch, device)
     cnf_time = perf_counter() - start
     torch.manual_seed(args.seed + 1)
     start = perf_counter()
